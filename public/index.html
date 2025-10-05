@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+
+
+ 
+</div>
+
+<title>Lease Comparison Tool 🏢</title>
+<script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.9.179/build/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.0.3/dist/tesseract.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.4.2/mammoth.browser.min.js"></script>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-100 min-h-screen p-6">
+  <div class="max-w-5xl mx-auto bg-white p-6 rounded-2xl shadow">
+  <img src="logo.png" alt="Company Logo" class="mx-auto mb-4 h-20 w-auto">
+    <h1 class="text-3xl font-bold mb-4 text-center text-blue-700">Lease Comparison Tool</h1>
+    <p class="text-gray-600 mb-6 text-center">Upload your Standard and Negotiated lease PDFs or DOCX to see key deviations.</p>
+
+    <div class="grid grid-cols-2 gap-6">
+      <div>
+        <label class="font-semibold block mb-2">Standard Lease (PDF/DOCX)</label>
+        <input type="file" id="standard" accept=".pdf,.docx" class="border p-2 rounded w-full">
+      </div>
+      <div>
+        <label class="font-semibold block mb-2">Negotiated Lease (PDF/DOCX)</label>
+        <input type="file" id="negotiated" accept=".pdf,.docx" class="border p-2 rounded w-full">
+      </div>
+    </div>
+
+    <div class="mt-6">
+      <label class="font-semibold block mb-2">Select Clauses (max 15)</label>
+      <select id="clauses" multiple size="8" class="border p-2 rounded w-full">
+        <option>Base Rent</option>
+        <option>Term</option>
+        <option>Security Deposit</option>
+        <option>Operating Expenses</option>
+        <option>CAM</option>
+        <option>Renewal Option</option>
+        <option>Termination</option>
+        <option>Assignment</option>
+        <option>Subletting</option>
+        <option>Insurance</option>
+        <option>Maintenance</option>
+        <option>Indemnity</option>
+        <option>Default</option>
+        <option>Force Majeure</option>
+        <option>Signage</option>
+      </select>
+    </div>
+
+    <button id="compareBtn" class="mt-6 bg-blue-700 text-white px-6 py-2 rounded hover:bg-blue-800">Compare</button>
+    <div id="loading" class="hidden text-center text-gray-500 mt-4">Analyzing... Please wait ⏳</div>
+    <div id="error" class="text-red-500 mt-2"></div>
+    <div id="result" class="mt-6"></div>
+  </div>
+
+<script>
+// --- Extract text from DOCX ---
+async function extractTextFromDocx(file) {
+  const arrayBuffer = await file.arrayBuffer();
+  const result = await mammoth.extractRawText({ arrayBuffer });
+  return result.value;
+}
+
+// --- Extract text from PDF with OCR fallback ---
+async function extractTextFromPDF(file) {
+  const arrayBuffer = await file.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+  let fullText = '';
+
+  for (let i = 0; i < pdf.numPages; i++) {
+    const page = await pdf.getPage(i + 1);
+    const content = await page.getTextContent();
+    let text = content.items.map(i => i.str).join(' ');
+
+    if (!text.trim()) {
+      // OCR fallback
+      const canvas = document.createElement("canvas");
+      const viewport = page.getViewport({ scale: 1.5 });
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      const ctx = canvas.getContext("2d");
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      const ocrResult = await Tesseract.recognize(canvas, "eng");
+      text = ocrResult.data.text;
+    }
+    fullText += text + "\n";
+  }
+  return fullText;
+}
+
+// --- Extract text based on file type ---
+async function extractText(file) {
+  if (file.name.endsWith(".pdf")) return await extractTextFromPDF(file);
+  if (file.name.endsWith(".docx")) return await extractTextFromDocx(file);
+  return "";
+}
+
+// --- Call backend proxy ---
+async function compareLeases(stdText, negText, clauses) {
+  const res = await fetch("/compare", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text1: stdText, text2: negText, clauses })
+  });
+  const data = await res.json();
+  return data.result;
+}
+
+// --- UI handlers ---
+document.getElementById('compareBtn').addEventListener('click', async () => {
+  const stdFile = document.getElementById('standard').files[0];
+  const negFile = document.getElementById('negotiated').files[0];
+  const clauses = Array.from(document.getElementById('clauses').selectedOptions).map(o => o.value);
+
+  if (!stdFile || !negFile) return alert("Please upload both files.");
+  if (clauses.length === 0) return alert("Select at least one clause.");
+
+  document.getElementById('loading').classList.remove('hidden');
+  document.getElementById('error').innerText = "";
+  document.getElementById('result').innerHTML = "";
+
+  try {
+    const stdText = await extractText(stdFile);
+    const negText = await extractText(negFile);
+
+    const result = await compareLeases(stdText, negText, clauses);
+    renderResult(result);
+  } catch (err) {
+    document.getElementById('error').innerText = "Error: " + err.message;
+  } finally {
+    document.getElementById('loading').classList.add('hidden');
+  }
+});
+
+// --- Render results table ---
+function renderResult(jsonText) {
+  let data;
+  try { data = JSON.parse(jsonText); } 
+  catch { 
+    data = [{ clause: 'Error', explanation: jsonText }] 
+  }
+
+  let html = `<table class="table-auto w-full border mt-4">
+    <thead><tr class="bg-gray-200">
+      <th>Clause</th>
+      <th>Std_Value</th>
+      <th>Neg_Value</th>
+      <th>Deviation</th>
+      <th>Text_Similarity%</th>
+      <th>Risk</th>
+      <th>Explanation</th>
+    </tr></thead><tbody>`;
+
+  data.forEach(r => {
+    html += `<tr class="border-b">
+      <td class="p-2 font-semibold">${r.clause || ''}</td>
+      <td class="p-2 text-right">${r.std_value || ''}</td>
+      <td class="p-2 text-right">${r.neg_value || ''}</td>
+      <td class="p-2 text-right">${r.deviation || ''}</td>
+      <td class="p-2 text-right">${r.text_similarity || ''}</td>
+      <td class="p-2 font-bold">${r.risk || ''}</td>
+      <td class="p-2">${r.explanation || ''}</td>
+    </tr>`;
+  });
+
+  html += "</tbody></table>";
+  document.getElementById('result').innerHTML = html;
+}
+
+</script>
+</body>
+</html>
